@@ -20,6 +20,10 @@ type UnblockUserArgs = ArgumentTypes<
   typeof client.api.v0.friends.unblock.$post
 >[0]["json"];
 
+type FriendRequestArgs = ArgumentTypes<
+  typeof client.api.v0.friends.accept.$post
+>[0]["json"];
+
 export type Friend = Omit<User, "password">;
 
 type SerializeFriend = {
@@ -37,6 +41,7 @@ type SerializeUserFriend = {
   friendEmail: string;
   blocked: boolean | null;
   muted: boolean | null;
+  status: string;
   createdAt: string;
 };
 
@@ -82,6 +87,7 @@ async function createFriend(args: CreateFriendArgs) {
   return {
     userEmail: result.user.userEmail,
     friendId: result.friendId as string,
+    status: result.status,
   };
 }
 
@@ -93,7 +99,9 @@ export const useCreateFriendMutation = (
     mutationFn: createFriend,
     onSettled: (args) => {
       if (!args) return console.log(args, "create args, returning");
-      queryClient.invalidateQueries({ queryKey: ["friends"], args });
+      queryClient.invalidateQueries({ queryKey: ["friends"] });
+      queryClient.invalidateQueries({ queryKey: ["userfriends"] });
+      queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
     },
     onError: (error) => {
       if (onError) {
@@ -144,6 +152,8 @@ export const useBlockUserMutation = () => {
       queryClient.invalidateQueries({
         queryKey: ["userfriends", newUserFriend.userEmail],
       });
+      queryClient.invalidateQueries({ queryKey: ["blocked"] });
+      queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
     },
   });
 };
@@ -170,6 +180,8 @@ export const useUnblockUserMutation = () => {
       queryClient.invalidateQueries({
         queryKey: ["userfriends", newUserFriend.userEmail],
       });
+      queryClient.invalidateQueries({ queryKey: ["blocked"] });
+      queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
     },
   });
 };
@@ -193,4 +205,87 @@ export const getUserFriendsByEmailQueryOptions = (args: string) =>
   queryOptions({
     queryKey: ["userfriends", args],
     queryFn: () => getUserFriendsByEmail(args),
+  });
+
+async function acceptFriendRequest(args: FriendRequestArgs) {
+  const res = await client.api.v0.friends.accept.$post(
+    { json: args },
+    authHeaders(),
+  );
+  if (!res.ok) {
+    throw new Error("Error accepting friend request.");
+  }
+  const { friendId } = await res.json();
+  return { friendId };
+}
+
+export const useAcceptFriendRequestMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: acceptFriendRequest,
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["friends"] });
+      queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
+      queryClient.invalidateQueries({ queryKey: ["userfriends"] });
+    },
+  });
+};
+
+async function denyFriendRequest(args: FriendRequestArgs) {
+  const res = await client.api.v0.friends.deny.$post(
+    { json: args },
+    authHeaders(),
+  );
+  if (!res.ok) {
+    throw new Error("Error denying friend request.");
+  }
+  return await res.json();
+}
+
+export const useDenyFriendRequestMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: denyFriendRequest,
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
+    },
+  });
+};
+
+async function getFriendRequestsByEmail(email: string) {
+  const res = await client.api.v0.friends.requests[":userEmail"].$get(
+    { param: { userEmail: email } },
+    authHeaders(),
+  );
+  if (!res.ok) {
+    throw new Error("Error getting friend requests");
+  }
+  const { requests } = await res.json();
+  return requests.map((r) => mapSerializedFriendToSchema(r));
+}
+
+export const getFriendRequestsByEmailQueryOptions = (args: string) =>
+  queryOptions({
+    queryKey: ["friendrequests", args],
+    queryFn: () => getFriendRequestsByEmail(args),
+    enabled: !!args,
+  });
+
+async function getBlockedByEmail(email: string) {
+  const res = await client.api.v0.friends.blocked[":userEmail"].$get(
+    { param: { userEmail: email } },
+    authHeaders(),
+  );
+  if (!res.ok) {
+    throw new Error("Error getting blocked users");
+  }
+  const { blocked } = await res.json();
+  return blocked.map((b) => mapSerializedFriendToSchema(b));
+}
+
+export const getBlockedByEmailQueryOptions = (args: string) =>
+  queryOptions({
+    queryKey: ["blocked", args],
+    queryFn: () => getBlockedByEmail(args),
+    enabled: !!args,
   });

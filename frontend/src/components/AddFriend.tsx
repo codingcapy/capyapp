@@ -27,7 +27,11 @@ export default function AddFriend(props: { friends: Friend[] | undefined }) {
       {
         onSuccess: (result) => {
           setNotification("");
-          setSuccessNotification("Friend added successfully!");
+          setSuccessNotification(
+            result.status === "accepted"
+              ? "Friend added successfully!"
+              : "Friend request sent!",
+          );
           socket.emit("friend", { targetUserId: result.friendId });
         },
         onError: (errorMessage) => setNotification(errorMessage.toString()),

@@ -20,6 +20,9 @@ export const userFriends = pgTable(
     friendEmail: varchar("friend_email").notNull(),
     blocked: boolean("blocked").default(false),
     muted: boolean("muted").default(false),
+    // "pending" = request sent (not yet accepted), "accepted" = friends,
+    // "none" = no relationship, row only exists to hold blocked = true
+    status: varchar("status").notNull().default("accepted"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [

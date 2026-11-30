@@ -1,9 +1,15 @@
 import { FaUserFriends } from "react-icons/fa";
-import { Friend } from "../lib/api/friend";
+import {
+  Friend,
+  getBlockedByEmailQueryOptions,
+  getFriendRequestsByEmailQueryOptions,
+  useAcceptFriendRequestMutation,
+  useDenyFriendRequestMutation,
+} from "../lib/api/friend";
 import profilePic from "/capypaul01.jpg";
 import { socket } from "../routes/dashboard";
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import useAuthStore from "../store/AuthStore";
 import { UserFriend } from "@server/schemas/userfriends";
 
@@ -48,10 +54,38 @@ export default function Friends(props: {
     friend &&
     userFriends?.find((userFriend) => friend?.email == userFriend?.friendEmail);
   const isBlocked = userFriend && userFriend.blocked;
+  const { data: friendRequests } = useQuery(
+    getFriendRequestsByEmailQueryOptions(user?.email || ""),
+  );
+  const { data: blockedUsers } = useQuery(
+    getBlockedByEmailQueryOptions(user?.email || ""),
+  );
+  const { mutate: acceptRequest } = useAcceptFriendRequestMutation();
+  const { mutate: denyRequest } = useDenyFriendRequestMutation();
+  const [showBlocked, setShowBlocked] = useState(false);
+
+  function handleAccept(requester: Friend) {
+    acceptRequest(
+      { userEmail: user!.email, friendEmail: requester.email },
+      {
+        onSuccess: (result) => {
+          // let the requester's lists refresh live
+          socket.emit("friend", { targetUserId: result.friendId });
+        },
+      },
+    );
+  }
+
+  function handleDeny(requester: Friend) {
+    // deliberately no socket event: the requester isn't told
+    denyRequest({ userEmail: user!.email, friendEmail: requester.email });
+  }
 
   useEffect(() => {
     const friendHandler = () => {
-      queryClient.invalidateQueries({ queryKey: ["friends", user?.email] });
+      queryClient.invalidateQueries({ queryKey: ["friends"] });
+      queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
+      queryClient.invalidateQueries({ queryKey: ["userfriends"] });
     };
     socket.on("friend", friendHandler);
     return () => {
@@ -90,6 +124,36 @@ export default function Friends(props: {
         </div>
       </div>
       <div className="p-5 pt-[120px]">
+        {friendRequests && friendRequests.length > 0 && (
+          <div className="mb-4">
+            <div className="text-xs uppercase text-zinc-400 mb-1">
+              Friend requests — {friendRequests.length}
+            </div>
+            {friendRequests.map((r) => (
+              <div key={r.userId} className="flex items-center py-2 px-1">
+                <img
+                  src={r.profilePic ? r.profilePic : profilePic}
+                  className="w-[32px] rounded-full"
+                />
+                <div className="ml-2 flex-1 truncate">{r.username}</div>
+                <button
+                  title="Accept"
+                  className="px-2 text-green-400 hover:bg-slate-600 rounded"
+                  onClick={() => handleAccept(r)}
+                >
+                  ✓
+                </button>
+                <button
+                  title="Deny"
+                  className="px-2 text-red-400 hover:bg-slate-600 rounded"
+                  onClick={() => handleDeny(r)}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         {friendsLoading ? (
           <div>Loading...</div>
         ) : friendsError ? (
@@ -114,6 +178,30 @@ export default function Friends(props: {
           ))
         ) : (
           <div>Add a new friend!</div>
+        )}
+        {blockedUsers && blockedUsers.length > 0 && (
+          <div className="mt-4">
+            <div
+              className="text-xs uppercase text-zinc-400 mb-1 cursor-pointer"
+              onClick={() => setShowBlocked((v) => !v)}
+            >
+              Blocked — {blockedUsers.length} {showBlocked ? "▲" : "▼"}
+            </div>
+            {showBlocked &&
+              blockedUsers.map((b) => (
+                <div
+                  key={b.userId}
+                  onClick={() => clickedFriend(b)}
+                  className="flex py-2 px-1 cursor-pointer hover:bg-slate-600 transition-all ease duration-300"
+                >
+                  <img
+                    src={b.profilePic ? b.profilePic : profilePic}
+                    className="w-[32px] rounded-full"
+                  />
+                  <div className="ml-2 py-1 truncate">{b.username}</div>
+                </div>
+              ))}
+          </div>
         )}
       </div>
       {contextMenu?.visible && (

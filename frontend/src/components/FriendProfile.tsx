@@ -40,6 +40,7 @@ export default function FriendProfile(props: {
     friend &&
     userFriends?.find((userFriend) => friend?.email == userFriend?.friendEmail);
   const isBlocked = userFriend && userFriend.blocked;
+  const isPending = userFriend && userFriend.status === "pending";
 
   function handleAddFriend(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -48,7 +49,11 @@ export default function FriendProfile(props: {
       { userEmail: user!.email, friendEmail: (friend && friend.email) || "" },
       {
         onSuccess: (result) => {
-          setSuccessNotification("Friend added successfully!");
+          setSuccessNotification(
+            result.status === "accepted"
+              ? "Friend added successfully!"
+              : "Friend request sent!",
+          );
           socket.emit("friend", { targetUserId: result.friendId });
         },
         onError: (errorMessage) => {
@@ -79,7 +84,7 @@ export default function FriendProfile(props: {
           </button>
         )}
         {createChatPending && <div>Starting chat...</div>}
-        {!isFriend && !isUser && (
+        {!isFriend && !isUser && !isBlocked && !isPending && (
           <form onSubmit={handleAddFriend}>
             <button className="border-2 border-cyan-600 text-cyan-600 font-bold px-5 py-2 my-5 w-[300px] mx-auto rounded hover:bg-cyan-600 hover:text-black ease-in-out duration-300">
               Add friend
@@ -99,7 +104,7 @@ export default function FriendProfile(props: {
             </span>
           </div>
         </div>
-        {isFriend && !isUser && !isBlocked && (
+        {!isUser && !isBlocked && (
           <button
             onClick={handleBlock}
             className="text-red-400 p-3 mt-5 hover:bg-[#2e2e2e] ease-in-out duration-300 rounded"
@@ -107,7 +112,7 @@ export default function FriendProfile(props: {
             Block
           </button>
         )}
-        {isFriend && !isUser && isBlocked && (
+        {!isUser && !isBlocked && (
           <button
             onClick={handleUnblock}
             className="text-red-400 p-3 mt-5 hover:bg-[#2e2e2e] ease-in-out duration-300 rounded"
