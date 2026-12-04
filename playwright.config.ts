@@ -3,6 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
 
+  // Seeds the users, friendships and chats the specs rely on (idempotent)
+  globalSetup: "./e2e/global-setup.ts",
   // These specs share one dev server, database, and seed accounts, so
   // running them in parallel causes real contention (DB pool exhaustion,
   // shared login rate limiting) rather than just slower tests.
