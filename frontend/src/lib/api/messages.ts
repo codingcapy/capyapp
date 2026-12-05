@@ -21,8 +21,10 @@ type UpdateMessageArgs = ArgumentTypes<
   typeof client.api.v0.messages.update.$post
 >[0]["json"];
 
-export type SerializedMessage = Omit<Message, "createdAt"> & {
+export type SerializedMessage = Omit<Message, "createdAt" | "editedAt"> & {
   createdAt: string | Date;
+  // Optional: a few socket payloads (system notifications) are partial rows.
+  editedAt?: string | Date | null;
 };
 
 export type MessagesPageResponse = {
@@ -37,12 +39,16 @@ export type MessagesPageResponse = {
 export function mapSerializedMessageToSchema(
   serializedMessage: SerializedMessage,
 ): Message {
+  const { createdAt, editedAt, ...rest } = serializedMessage;
   return {
-    ...serializedMessage,
-    createdAt:
-      serializedMessage.createdAt instanceof Date
-        ? serializedMessage.createdAt
-        : new Date(serializedMessage.createdAt),
+    ...rest,
+    createdAt: createdAt instanceof Date ? createdAt : new Date(createdAt),
+    editedAt:
+      editedAt == null
+        ? null
+        : editedAt instanceof Date
+          ? editedAt
+          : new Date(editedAt),
   };
 }
 
@@ -141,6 +147,21 @@ export function useMessagesQuery(
   });
 }
 
+function replaceMessageInPages(
+  data: InfiniteData<MessagesPageResponse>,
+  message: Message,
+): InfiniteData<MessagesPageResponse> {
+  return {
+    ...data,
+    pages: data.pages.map((page) => ({
+      ...page,
+      messages: page.messages.map((m) =>
+        m.messageId === message.messageId ? message : m,
+      ),
+    })),
+  };
+}
+
 export function appendMessageToChatCache(
   queryClient: QueryClient,
   chatId: number,
@@ -169,17 +190,8 @@ export function appendMessageToChatCache(
         page.messages.some((m) => m.messageId === message.messageId),
       );
       if (exists) {
-        // Already present (e.g. an edit/delete broadcast) — update its
-        // content in place instead of leaving the stale copy in the cache.
-        return {
-          ...oldData,
-          pages: oldData.pages.map((page) => ({
-            ...page,
-            messages: page.messages.map((m) =>
-              m.messageId === message.messageId ? message : m,
-            ),
-          })),
-        };
+        // Already present: replace it in place instead of keeping a stale copy
+        return replaceMessageInPages(oldData, message);
       }
 
       const newPages = [...oldData.pages];
@@ -194,6 +206,26 @@ export function appendMessageToChatCache(
         ...oldData,
         pages: newPages,
       };
+    },
+  );
+}
+
+// For edit/delete: replaces a message we already have and does nothing if it
+// isn't loaded. Unlike appendMessageToChatCache it never adds a message, so
+// an update to an old message can't show up at the bottom of the chat.
+export function updateMessageInChatCache(
+  queryClient: QueryClient,
+  chatId: number,
+  message: Message,
+) {
+  queryClient.setQueryData<InfiniteData<MessagesPageResponse>>(
+    ["messages", chatId],
+    (oldData) => {
+      if (!oldData) return oldData;
+      const exists = oldData.pages.some((page) =>
+        page.messages.some((m) => m.messageId === message.messageId),
+      );
+      return exists ? replaceMessageInPages(oldData, message) : oldData;
     },
   );
 }
@@ -230,21 +262,20 @@ async function deleteMessage(args: DeleteMessageArgs) {
     authHeaders(),
   );
   if (!res.ok) {
-    throw new Error("Error updating user.");
+    throw new Error("Error deleting message.");
   }
   const { newMessage } = await res.json();
   return mapSerializedMessageToSchema(newMessage);
 }
 
+// Patch the cache in place instead of invalidating: a refetch re-requests
+// every page, the first of which re-centers on the persisted read position.
 export const useDeleteMessageMutation = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: deleteMessage,
-    onSettled: (newMessage) => {
-      if (!newMessage) return;
-      queryClient.invalidateQueries({
-        queryKey: ["messages", newMessage.chatId],
-      });
+    onSuccess: (newMessage) => {
+      updateMessageInChatCache(queryClient, newMessage.chatId, newMessage);
     },
   });
 };
@@ -255,7 +286,7 @@ async function updateMessage(args: UpdateMessageArgs) {
     authHeaders(),
   );
   if (!res.ok) {
-    throw new Error("Error updating user.");
+    throw new Error("Error updating message.");
   }
   const { newMessage } = await res.json();
   return mapSerializedMessageToSchema(newMessage);
@@ -265,11 +296,8 @@ export const useUpdateMessageMutation = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: updateMessage,
-    onSettled: (newMessage) => {
-      if (!newMessage) return;
-      queryClient.invalidateQueries({
-        queryKey: ["messages", newMessage.chatId],
-      });
+    onSuccess: (newMessage) => {
+      updateMessageInChatCache(queryClient, newMessage.chatId, newMessage);
     },
   });
 };

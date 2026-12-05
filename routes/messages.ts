@@ -25,6 +25,27 @@ export function assertIsParsableInt(id: string): number {
   return parsedId;
 }
 
+const MAX_MESSAGE_LENGTH = 25000;
+
+// Edits must carry real content. Whitespace-only is rejected, but the content
+// itself is stored exactly as typed (no trimming), same as new messages.
+const messageContentSchema = z
+  .string()
+  .max(MAX_MESSAGE_LENGTH, "Message is too long.")
+  .refine((content) => content.trim().length > 0, "Message cannot be empty.");
+
+// Explicit schemas instead of deriving from the table: with the derived
+// version messageId (a serial) was optional, so a body without it reached the
+// query as Number(undefined) = NaN.
+const updateMessageSchema = z.object({
+  messageId: z.number().int(),
+  content: messageContentSchema,
+});
+
+const deleteMessageSchema = z.object({
+  messageId: z.number().int(),
+});
+
 // Query schema for GET /:chatId. All fields are strings at the HTTP layer
 // (query params are always strings) — coercion/validation into numbers,
 // dates, etc. happens after c.req.valid("query"). Declaring this via
@@ -193,6 +214,7 @@ export const messagesRouter = new Hono()
       createInsertSchema(messagesTable).omit({
         messageId: true,
         createdAt: true,
+        editedAt: true,
       }),
     ),
     async (c) => {
@@ -213,10 +235,10 @@ export const messagesRouter = new Hono()
             .returning(),
         );
       if (messageInsertError) {
-        console.log("Error while creating message:", messageInsertResult);
+        console.log("Error while creating message:", messageInsertError);
         throw new HTTPException(500, {
           message: "Error while creating message",
-          cause: messageInsertResult,
+          cause: messageInsertError,
         });
       }
       return c.json({ message: messageInsertResult[0] }, 200);
@@ -432,53 +454,101 @@ export const messagesRouter = new Hono()
       return c.json({ ok: true });
     },
   )
-  .post(
-    "/delete",
-    zValidator(
-      "json",
-      createInsertSchema(messagesTable).omit({
-        chatId: true,
-        userId: true,
-        content: true,
-        createdAt: true,
-      }),
-    ),
-    async (c) => {
-      const decodedUser = requireUser(c);
-      const deleteValues = c.req.valid("json");
-      const { result: msgOwner, error: msgOwnerError } = await mightFail(
-        db
-          .select({ userId: messagesTable.userId })
-          .from(messagesTable)
-          .where(eq(messagesTable.messageId, Number(deleteValues.messageId))),
-      );
-      if (msgOwnerError || !msgOwner.length) {
-        throw new HTTPException(404, { message: "Message not found" });
-      }
-      if (msgOwner[0].userId !== decodedUser.id) {
-        throw new HTTPException(403, { message: "Forbidden" });
-      }
-      const { error: messageDeleteError, result: messageDeleteResult } =
-        await mightFail(
-          db
-            .update(messagesTable)
-            .set({
-              content: "[this message has been deleted]",
-              status: "deleted",
-            })
-            .where(eq(messagesTable.messageId, Number(deleteValues.messageId)))
-            .returning(),
-        );
-      if (messageDeleteError) {
-        console.log("Error while creating chat");
-        throw new HTTPException(500, {
-          message: "Error while creating chat",
-          cause: messageDeleteResult,
-        });
-      }
-      return c.json({ newMessage: messageDeleteResult[0] }, 200);
-    },
-  )
+  .post("/delete", zValidator("json", deleteMessageSchema), async (c) => {
+    const decodedUser = requireUser(c);
+    const { messageId } = c.req.valid("json");
+
+    const { result: ownerRows, error: ownerError } = await mightFail(
+      db
+        .select({ userId: messagesTable.userId })
+        .from(messagesTable)
+        .where(eq(messagesTable.messageId, messageId)),
+    );
+    if (ownerError) {
+      throw new HTTPException(500, {
+        message: "Error occurred when fetching message.",
+        cause: ownerError,
+      });
+    }
+    const owner = ownerRows[0];
+    if (!owner) {
+      throw new HTTPException(404, { message: "Message not found" });
+    }
+    if (owner.userId !== decodedUser.id) {
+      throw new HTTPException(403, { message: "Forbidden" });
+    }
+
+    const { error: deleteError, result: deleteResult } = await mightFail(
+      db
+        .update(messagesTable)
+        .set({
+          content: "[this message has been deleted]",
+          status: "deleted",
+          // A deleted message is no longer "edited"
+          editedAt: null,
+        })
+        .where(eq(messagesTable.messageId, messageId))
+        .returning(),
+    );
+    if (deleteError) {
+      console.log("Error while deleting message:", deleteError);
+      throw new HTTPException(500, {
+        message: "Error while deleting message",
+        cause: deleteError,
+      });
+    }
+    return c.json({ newMessage: deleteResult[0] }, 200);
+  })
+  .post("/update", zValidator("json", updateMessageSchema), async (c) => {
+    const decodedUser = requireUser(c);
+    const { messageId, content } = c.req.valid("json");
+
+    const { result: existingRows, error: existingError } = await mightFail(
+      db
+        .select()
+        .from(messagesTable)
+        .where(eq(messagesTable.messageId, messageId)),
+    );
+    if (existingError) {
+      throw new HTTPException(500, {
+        message: "Error occurred when fetching message.",
+        cause: existingError,
+      });
+    }
+    const existing = existingRows[0];
+    if (!existing) {
+      throw new HTTPException(404, { message: "Message not found" });
+    }
+    if (existing.userId !== decodedUser.id) {
+      throw new HTTPException(403, { message: "Forbidden" });
+    }
+    if (existing.status === "deleted") {
+      throw new HTTPException(403, {
+        message: "Cannot edit a deleted message",
+      });
+    }
+
+    // Saving identical content is a no-op: don't stamp it as edited.
+    if (existing.content === content) {
+      return c.json({ newMessage: existing }, 200);
+    }
+
+    const { error: updateError, result: updateResult } = await mightFail(
+      db
+        .update(messagesTable)
+        .set({ content, editedAt: new Date() })
+        .where(eq(messagesTable.messageId, messageId))
+        .returning(),
+    );
+    if (updateError) {
+      console.log("Error while updating message:", updateError);
+      throw new HTTPException(500, {
+        message: "Error while updating message",
+        cause: updateError,
+      });
+    }
+    return c.json({ newMessage: updateResult[0] }, 200);
+  })
   .post(
     "/update",
     zValidator(

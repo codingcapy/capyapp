@@ -67,9 +67,18 @@ export default function MessageComponent(props: {
   const isDeleted = message.status === "deleted";
   const [editMode, setEditMode] = useState(false);
   const [editContent, setEditContent] = useState(message.content);
+  const isEditing =
+    !isDeleted && (editMode || editMessageId === message.messageId);
+
+  // Keep the draft in sync with the real content whenever the form is closed,
+  // so an abandoned draft never shows up the next time editing opens.
+  useEffect(() => {
+    if (!isEditing) setEditContent(message.content);
+  }, [isEditing, message.content]);
   const [deleteMode, setDeleteMode] = useState(false);
   const { mutate: deleteMessage } = useDeleteMessageMutation();
-  const { mutate: updateMessage } = useUpdateMessageMutation();
+  const { mutate: updateMessage, isPending: isUpdating } =
+    useUpdateMessageMutation();
   const [emojiMode, setEmojiMode] = useState(false);
   const emojisRef = useRef<HTMLDivElement>(null);
   const { mutate: createReaction } = useCreateReactionMutation();
@@ -115,23 +124,31 @@ export default function MessageComponent(props: {
     );
   }
 
+  function closeEdit() {
+    setEditMode(false);
+    setEditMessageId(null);
+  }
+
   function handleUpdate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (isDeleted) return;
-    const messageContent = (e.target as HTMLFormElement).content.value;
+    if (isDeleted || isUpdating) return;
+    // Blank edits are rejected by the server too; keep the form open so the
+    // user can fix the text or cancel.
+    if (editContent.trim().length === 0) return;
+    // Nothing changed: close without a request and without marking it edited.
+    if (editContent === message.content) {
+      closeEdit();
+      return;
+    }
     updateMessage(
-      {
-        messageId: (message && message.messageId) || 0,
-        content: messageContent,
-      },
+      { messageId: message.messageId, content: editContent },
       {
         onSuccess: (updatedMessage) => {
           socket.emit("message", updatedMessage);
+          closeEdit();
         },
       },
     );
-    setEditMode(false);
-    setEditMessageId(null);
   }
 
   function handleDeleteReaction(id: number) {
@@ -229,7 +246,11 @@ export default function MessageComponent(props: {
   }
 
   return (
-    <div className="hover:bg-zinc-800 group">
+    <div
+      className="hover:bg-zinc-800 group"
+      data-testid="message-row"
+      data-message-id={message.messageId}
+    >
       {message.replyContent &&
         (message.replyUserId === user?.userId ? (
           <div className="text-gray-400 pt-2 pl-10">
@@ -355,11 +376,14 @@ export default function MessageComponent(props: {
               </div>
             </div>
           </div>
-          {!isDeleted && (editMode || editMessageId === message.messageId) ? (
+          {isEditing ? (
             <form onSubmit={handleUpdate}>
               <input
                 type="text"
                 name="content"
+                data-testid="edit-message-input"
+                autoFocus
+                maxLength={25000}
                 value={editContent}
                 onChange={(e) => setEditContent(e.target.value)}
                 className="bg-gray-900 border border-gray-500 rounded w-[98%] px-2"
@@ -368,7 +392,7 @@ export default function MessageComponent(props: {
                 <div className="text-xs mr-1">escape to</div>
                 <button
                   type="button"
-                  onClick={() => setEditMode(false)}
+                  onClick={closeEdit}
                   className="text-cyan-600 cursor-pointer"
                 >
                   cancel
@@ -382,6 +406,15 @@ export default function MessageComponent(props: {
           ) : (
             <div className="overflow-wrap break-word">
               {renderMessageContent(message.content)}
+              {message.editedAt && !isDeleted && (
+                <span
+                  data-testid="message-edited"
+                  className="ml-1 text-xs text-gray-400"
+                  title={`Edited ${message.editedAt.toLocaleString()}`}
+                >
+                  (edited)
+                </span>
+              )}
             </div>
           )}
           {images &&

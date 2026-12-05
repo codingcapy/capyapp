@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   appendMessageToChatCache,
   mapSerializedMessageToSchema,
+  updateMessageInChatCache,
   useCreateMessageMutation,
   useDeleteMessageMutation,
   useMarkMessageReadMutation,
@@ -443,14 +444,28 @@ export default function Messages(props: {
     function handleIncomingMessage(raw: SerializedMessage) {
       if (raw.chatId !== chatId) return;
       // Some socket "message" events only carry { chatId, userId } as a
-      // "something changed, go refetch" ping (e.g. edit/delete broadcasts) —
+      // "something changed, go refetch" ping (e.g. image deletions) —
       // they aren't a real message row, so don't cache/render them.
       if (raw.content == null) return;
-      queryClient.invalidateQueries({
-        queryKey: ["images", chatId.toString()],
-      });
-      const wasNearBottom = isNearBottom();
       const message = mapSerializedMessageToSchema(raw);
+
+      // Edit and delete broadcasts carry the full updated row. They must only
+      // replace a copy we already have: appending would resurface an old
+      // message at the bottom, and treating them as new would scroll to them
+      // and move this user's persisted read position back to that old message.
+      const isDeleted = message.status === "deleted";
+      const isEdit = !isDeleted && message.editedAt != null;
+      if (!isEdit) {
+        queryClient.invalidateQueries({
+          queryKey: ["images", chatId.toString()],
+        });
+      }
+      if (isDeleted || isEdit) {
+        updateMessageInChatCache(queryClient, chatId, message);
+        return;
+      }
+
+      const wasNearBottom = isNearBottom();
       appendMessageToChatCache(queryClient, chatId, message);
 
       const isOwnMessage = user != null && message.userId === user.userId;
@@ -459,7 +474,9 @@ export default function Messages(props: {
         // viewing the newest message — reveal it once the DOM catches up
         // with the cache update above.
         pendingScrollToBottomRef.current = true;
-        if (!isOwnMessage) {
+        // Some system notifications are emitted without a persisted row, so
+        // there's no messageId to record as read.
+        if (!isOwnMessage && message.messageId != null) {
           lastMarkedReadIdRef.current = message.messageId;
           markMessageRead({ chatId, messageId: message.messageId });
         }
@@ -605,7 +622,7 @@ export default function Messages(props: {
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("mousedown", handleClickOutsideEmojis);
-      document.addEventListener("mousedown", handleClickOutsideContextMenu);
+      document.removeEventListener("mousedown", handleClickOutsideContextMenu);
     };
   }, []);
 

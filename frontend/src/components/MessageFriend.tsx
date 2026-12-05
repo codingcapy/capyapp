@@ -181,7 +181,11 @@ export default function MessageFriend(props: {
   }
 
   return (
-    <div className={`${isBlocked && "hidden"} hover:bg-zinc-800 group`}>
+    <div
+      className={`${isBlocked ? "hidden" : ""} hover:bg-zinc-800 group`}
+      data-testid="message-row"
+      data-message-id={message.messageId}
+    >
       {message.replyContent &&
         (message.replyUserId === user?.userId ? (
           <div className="text-gray-400 pt-2 pl-10">
@@ -291,6 +295,15 @@ export default function MessageFriend(props: {
           </div>
           <div className="overflow-wrap break-word">
             {renderMessageContent(message.content)}
+            {message.editedAt && message.status !== "deleted" && (
+              <span
+                data-testid="message-edited"
+                className="ml-1 text-xs text-gray-400"
+                title={`Edited ${message.editedAt.toLocaleString()}`}
+              >
+                (edited)
+              </span>
+            )}
           </div>
           {images &&
             images.map(

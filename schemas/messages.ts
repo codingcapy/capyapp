@@ -26,6 +26,7 @@ export const messages = pgTable(
     replyContent: varchar("reply_content", { length: 25000 }),
     status: varchar("status").default("default"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
+    editedAt: timestamp("edited_at"),
   },
   (table) => [index("messages_chat_id_idx").on(table.chatId)],
 );
