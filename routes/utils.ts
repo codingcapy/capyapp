@@ -21,7 +21,7 @@ export function requireUser(c: Context) {
 export const ACCESS_TOKEN_EXPIRY = "15m";
 // Long-lived; only ever handed to the client as an httpOnly cookie.
 export const REFRESH_TOKEN_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
-export const REFRESH_TOKEN_COOKIE = "refresh_token";
+export const REFRESH_TOKEN_COOKIE = "capyapp_refresh_token";
 
 export function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
