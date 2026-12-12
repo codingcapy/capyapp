@@ -422,7 +422,7 @@ export default function MessageComponent(props: {
               (image) =>
                 image.messageId === message.messageId && (
                   <img
-                    src={`https://${image.imageUrl}`}
+                    src={image.imageUrl}
                     className="w-[50%] mt-[10px]"
                     key={image.imageId}
                   />

@@ -50,9 +50,6 @@ export function useUploadImageMutation() {
       messageId: string;
       chatId: string;
     }) => {
-      const formData = new FormData();
-      formData.append("file", file);
-
       const res = await client.api.v0.images.upload.$post(
         { form: { userId, file, messageId, chatId } },
         authHeaders(),
@@ -62,9 +59,10 @@ export function useUploadImageMutation() {
       if (!data.success) throw new Error(data.error);
       return { cloudFrontUrl: data.cloudFrontUrl, userId };
     },
-    onSettled: (args) => {
-      if (!args) return console.log(args, "create args, returning");
-      queryClient.invalidateQueries({ queryKey: ["images"], args });
+    onSettled: (_data, _error, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: ["images", variables.chatId],
+      });
     },
   });
 }

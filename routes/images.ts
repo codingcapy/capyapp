@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   ListObjectsV2Command,
   DeleteObjectsCommand,
+  GetObjectCommand,
 } from "@aws-sdk/client-s3";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
@@ -11,10 +12,11 @@ import { db } from "../db";
 import { messages as messagesTable } from "../schemas/messages";
 import { images as imagesTable } from "../schemas/images";
 import { mightFail } from "might-fail";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { createInsertSchema } from "drizzle-zod";
 import { requireUser } from "./utils";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const s3Client = new S3Client({
   region: process.env.AWS_IMAGE_BUCKET_REGION!,
@@ -26,6 +28,41 @@ const s3Client = new S3Client({
 
 const ALLOWED_FILE_TYPES = ["jpeg", "jpg", "png", "gif", "webp", "svg"];
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+
+// Signed URLs are valid for 12h and reused until <1h remains. Keeping the URL
+// stable matters: the client refetches images on every incoming message, and a
+// new URL each time would make the browser re-download every image.
+const SIGNED_URL_TTL_SECONDS = 12 * 60 * 60;
+const SIGNED_URL_REFRESH_MARGIN_MS = 60 * 60 * 1000;
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+// Stored imageUrl is "<host>/<key>". The host no longer matters, so this
+// works for old CloudFront-style rows and new S3-style rows alike.
+function keyFromImageUrl(imageUrl: string) {
+  const withoutProtocol = imageUrl.replace(/^https?:\/\//, "");
+  return withoutProtocol.slice(withoutProtocol.indexOf("/") + 1);
+}
+
+async function signImageUrl(imageUrl: string) {
+  const key = keyFromImageUrl(imageUrl);
+  const cached = signedUrlCache.get(key);
+  if (cached && cached.expiresAt - Date.now() > SIGNED_URL_REFRESH_MARGIN_MS) {
+    return cached.url;
+  }
+  const url = await getSignedUrl(
+    s3Client,
+    new GetObjectCommand({
+      Bucket: process.env.AWS_IMAGE_BUCKET_NAME!,
+      Key: key,
+    }),
+    { expiresIn: SIGNED_URL_TTL_SECONDS },
+  );
+  signedUrlCache.set(key, {
+    url,
+    expiresAt: Date.now() + SIGNED_URL_TTL_SECONDS * 1000,
+  });
+  return url;
+}
 
 type UploadResponse =
   | {
@@ -60,7 +97,6 @@ export const imagesRouter = new Hono()
         throw new HTTPException(403, { message: "Forbidden" });
       }
       if (
-        !process.env.AWS_CLOUDFRONT_URL ||
         !process.env.AWS_IMAGE_BUCKET_NAME ||
         !process.env.AWS_IMAGE_BUCKET_REGION ||
         !process.env.AWS_ACCESS_KEY ||
@@ -105,7 +141,14 @@ export const imagesRouter = new Hono()
         // Enables to avoid the cache (CloudFront) when image is updated
         const timestamp = Date.now();
         const env = process.env.NODE_ENV || "dev";
-        const key = `${env}/images/${file.name}-${timestamp}.${extension}`;
+        // Sanitize the user-controlled filename: spaces, #, ? etc. break URLs,
+        // and file.name already carries an extension we re-append below.
+        const baseName =
+          file.name
+            .replace(/\.[^.]+$/, "")
+            .replace(/[^a-zA-Z0-9_-]+/g, "_")
+            .slice(0, 80) || "image";
+        const key = `${env}/images/${baseName}-${timestamp}-${crypto.randomUUID().slice(0, 8)}.${extension}`;
         const arrayBuffer = await file.arrayBuffer();
         const buffer = Buffer.from(arrayBuffer);
         // Upload to S3
@@ -117,7 +160,7 @@ export const imagesRouter = new Hono()
         });
         await s3Client.send(putObjectCommand);
         // "Generate" CloudFront URL
-        const cloudFrontUrl = `${process.env.AWS_CLOUDFRONT_URL}/${key}`;
+        const cloudFrontUrl = `${process.env.AWS_IMAGE_BUCKET_NAME}.s3.${process.env.AWS_IMAGE_BUCKET_REGION}.amazonaws.com/${key}`;
         // Update the shape with the CloudFront URL
         // messageId is only known once the message itself has been created
         // (e.g. attaching an image before sending) — Number("") coerces to 0,
@@ -146,9 +189,8 @@ export const imagesRouter = new Hono()
   )
   .get("/:chatId", async (c) => {
     requireUser(c);
-    console.log("get images");
     const chatId = c.req.param("chatId");
-    if (!chatId) {
+    if (!chatId || Number.isNaN(Number(chatId))) {
       return c.json({ error: "chatId parameter is required." }, 400);
     }
     const { result: imagesQueryResult, error: imagesQueryError } =
@@ -164,58 +206,72 @@ export const imagesRouter = new Hono()
         cause: imagesQueryError,
       });
     }
-    return c.json({ images: imagesQueryResult });
+    const signedImages = await Promise.all(
+      imagesQueryResult.map(async (image) => ({
+        ...image,
+        imageUrl: await signImageUrl(image.imageUrl),
+      })),
+    );
+    return c.json({ images: signedImages });
   })
   .post("/delete", zValidator("json", deleteImageSchema), async (c) => {
-    requireUser(c);
-    const deleteValues = c.req.valid("json");
+    const decodedUser = requireUser(c);
+    const { imageId } = c.req.valid("json");
     const { error: imageDeleteError, result: imageDeleteResult } =
       await mightFail(
         db
           .delete(imagesTable)
-          .where(eq(imagesTable.imageId, Number(deleteValues.imageId)))
+          .where(
+            and(
+              eq(imagesTable.imageId, imageId),
+              eq(imagesTable.userId, decodedUser.id),
+            ),
+          )
           .returning(),
       );
     if (imageDeleteError) {
-      console.log("Error while deleting image");
       throw new HTTPException(500, {
         message: "Error while deleting image",
         cause: imageDeleteError,
       });
-    } else {
-      deleteImageFromS3(imageDeleteResult[0].imageUrl);
     }
-    return c.json({ newImage: imageDeleteResult[0] }, 200);
+    const deletedImage = imageDeleteResult[0];
+    if (!deletedImage) {
+      throw new HTTPException(404, { message: "Image not found" });
+    }
+    await deleteImageFromS3(deletedImage.imageUrl);
+    return c.json({ newImage: deletedImage }, 200);
   })
   .post(
     "/update",
     zValidator(
       "json",
-      createInsertSchema(imagesTable).omit({
-        chatId: true,
-        userId: true,
-        imageUrl: true,
-        posted: true,
-        createdAt: true,
-      }),
+      z.object({ imageId: z.number(), messageId: z.number() }),
     ),
     async (c) => {
-      requireUser(c);
-      const updateValues = c.req.valid("json");
+      const decodedUser = requireUser(c);
+      const { imageId, messageId } = c.req.valid("json");
       const { error: imageUpdateError, result: imageUpdateResult } =
         await mightFail(
           db
             .update(imagesTable)
-            .set({ messageId: updateValues.messageId, posted: true })
-            .where(eq(imagesTable.imageId, Number(updateValues.imageId)))
+            .set({ messageId, posted: true })
+            .where(
+              and(
+                eq(imagesTable.imageId, imageId),
+                eq(imagesTable.userId, decodedUser.id),
+              ),
+            )
             .returning(),
         );
       if (imageUpdateError) {
-        console.log("Error while updating image");
         throw new HTTPException(500, {
           message: "Error while updating image",
-          cause: imageUpdateResult,
+          cause: imageUpdateError,
         });
+      }
+      if (!imageUpdateResult[0]) {
+        throw new HTTPException(404, { message: "Image not found" });
       }
       return c.json({ newImage: imageUpdateResult[0] }, 200);
     },
@@ -223,8 +279,8 @@ export const imagesRouter = new Hono()
 
 export async function deleteImageFromS3(imageUrl: string) {
   if (!imageUrl) return;
-  const cloudFrontBase = process.env.AWS_CLOUDFRONT_URL!;
-  const key = imageUrl.replace(`${cloudFrontBase}/`, ""); // remove base URL
+  const key = keyFromImageUrl(imageUrl);
+  signedUrlCache.delete(key);
   const deleteCommand = new DeleteObjectsCommand({
     Bucket: process.env.AWS_IMAGE_BUCKET_NAME!,
     Delete: {

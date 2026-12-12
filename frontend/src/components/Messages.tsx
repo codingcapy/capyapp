@@ -179,7 +179,6 @@ export default function Messages(props: {
   } = useUploadImageMutation();
   const { mutate: markMessageRead } = useMarkMessageReadMutation();
   const { mutateAsync: updateImageAsync } = useUpdateImageMutation();
-  const [preview, setPreview] = useState<string | null>(null);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [cursorPosition, setCursorPosition] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -446,7 +445,12 @@ export default function Messages(props: {
       // Some socket "message" events only carry { chatId, userId } as a
       // "something changed, go refetch" ping (e.g. image deletions) —
       // they aren't a real message row, so don't cache/render them.
-      if (raw.content == null) return;
+      if (raw.content == null) {
+        queryClient.invalidateQueries({
+          queryKey: ["images", chatId.toString()],
+        });
+        return;
+      }
       const message = mapSerializedMessageToSchema(raw);
 
       // Edit and delete broadcasts carry the full updated row. They must only
@@ -711,11 +715,6 @@ export default function Messages(props: {
   function handleImageUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setPreview(reader.result as string);
-    };
-    console.log((chat && chat.chatId) || "no chat");
     uploadImage(
       {
         userId: user!.userId,
@@ -1055,7 +1054,7 @@ export default function Messages(props: {
                         onClick={() => handleDeleteImage(image.imageId)}
                       />
                       <img
-                        src={`https://${image.imageUrl}`}
+                        src={image.imageUrl}
                         className="h-[100px] px-[10px]"
                       />
                     </div>
