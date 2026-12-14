@@ -1055,6 +1055,7 @@ export default function Messages(props: {
                       />
                       <img
                         src={image.imageUrl}
+                        data-testid="pending-image"
                         className="h-[100px] px-[10px]"
                       />
                     </div>
@@ -1065,6 +1066,7 @@ export default function Messages(props: {
           <form onSubmit={handleSubmit} className="flex m-5">
             <div className="bg-[#1b1b1b] border border-[#636363] rounded p-1 md:p-3 w-full mr-3 md:mr-0 flex">
               <FaPlusCircle
+                data-testid="attach-image-button"
                 size={27}
                 onClick={() => setUploadMode(!uploadMode)}
                 className="cursor-pointer pb-1"

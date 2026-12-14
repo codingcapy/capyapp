@@ -311,6 +311,7 @@ export default function MessageFriend(props: {
                 image.messageId === message.messageId && (
                   <img
                     src={image.imageUrl}
+                    data-testid="message-image"
                     className="w-[50%] mt-[10px]"
                     key={image.imageId}
                   />
