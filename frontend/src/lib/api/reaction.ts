@@ -62,7 +62,7 @@ export const useCreateReactionMutation = (
   return useMutation({
     mutationFn: createReaction,
     onSettled: (args) => {
-      if (!args) return console.log(args, "create args, returning");
+      if (!args) return;
       queryClient.invalidateQueries({ queryKey: ["reactions", args.chatId] });
     },
     onError: (error) => {
@@ -123,8 +123,8 @@ export const useDeleteReactionMutation = (
   return useMutation({
     mutationFn: deleteReaction,
     onSettled: (args) => {
-      if (!args) return console.log(args, "create args, returning");
-      queryClient.invalidateQueries({ queryKey: ["reactions"], args });
+      if (!args) return;
+      queryClient.invalidateQueries({ queryKey: ["reactions", args] });
     },
     onError: (error) => {
       if (onError) {

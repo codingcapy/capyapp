@@ -137,6 +137,7 @@ export default function Messages(props: {
   const [replyMode, setReplyMode] = useState(false);
   const [titleContent, setTitleContent] = useState((chat && chat.title) || "");
   const [replyContent, setReplyContent] = useState("");
+  const [replyMessageId, setReplyMessageId] = useState<number | null>(null);
   const [emojiMode, setEmojiMode] = useState(false);
   const queryClient = useQueryClient();
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -241,6 +242,7 @@ export default function Messages(props: {
           userId: user.userId,
           replyUserId: friend?.userId || "",
           replyContent: replyContent,
+          replyMessageId,
         },
         {
           onSuccess: async (args) => {
@@ -493,6 +495,20 @@ export default function Messages(props: {
     socket.on("chatUpdate", handleChatUpdate);
     return () => {
       socket.off("chatUpdate", handleChatUpdate);
+    };
+  }, [chat, queryClient]);
+
+  // One listener for the open chat, instead of one per message row
+  useEffect(() => {
+    if (chat == null) return;
+    const chatId = chat.chatId;
+    function handleReaction(body: { chatId?: number }) {
+      if (body?.chatId !== chatId) return;
+      queryClient.invalidateQueries({ queryKey: ["reactions", chatId] });
+    }
+    socket.on("reaction", handleReaction);
+    return () => {
+      socket.off("reaction", handleReaction);
     };
   }, [chat, queryClient]);
 
@@ -932,6 +948,7 @@ export default function Messages(props: {
                       setFriend(user || null);
                       handleContextMenu(e);
                       setReplyContent(message.content.toString());
+                      setReplyMessageId(message.messageId);
                       setContextMode("user");
                     }}
                   >
@@ -942,6 +959,7 @@ export default function Messages(props: {
                       replyMode={replyMode}
                       setReplyMode={setReplyMode}
                       setReplyContent={setReplyContent}
+                      setReplyMessageId={setReplyMessageId}
                       participants={participants}
                       reactions={reactions}
                       chat={chat}
@@ -970,6 +988,7 @@ export default function Messages(props: {
                       setFriend(friend);
                       handleContextMenu(e);
                       setReplyContent(message.content.toString());
+                      setReplyMessageId(message.messageId);
                       setContextMode("friend");
                     }}
                   >
@@ -980,8 +999,8 @@ export default function Messages(props: {
                       replyMode={replyMode}
                       setReplyMode={setReplyMode}
                       setReplyContent={setReplyContent}
+                      setReplyMessageId={setReplyMessageId}
                       participants={participants}
-                      userFriends={userFriends}
                       reactions={reactions}
                       chat={chat}
                       clickedFriend={clickedFriend}

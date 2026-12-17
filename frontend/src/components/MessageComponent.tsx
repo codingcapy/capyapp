@@ -19,7 +19,6 @@ import {
   useDeleteReactionMutation,
 } from "../lib/api/reaction";
 import { socket } from "../routes/dashboard";
-import { useQueryClient } from "@tanstack/react-query";
 import { ImageMessage } from "@server/schemas/images";
 import { useDeleteImageMutation } from "../lib/api/images";
 
@@ -30,6 +29,7 @@ export default function MessageComponent(props: {
   replyMode: boolean;
   setReplyMode: (state: boolean) => void;
   setReplyContent: (state: string) => void;
+  setReplyMessageId: (state: number | null) => void;
   participants: Friend[] | undefined;
   reactions: Reaction[] | undefined;
   chat: Chat | null;
@@ -48,6 +48,7 @@ export default function MessageComponent(props: {
     setReplyMode,
     setFriend,
     setReplyContent,
+    setReplyMessageId,
     participants,
     reactions,
     chat,
@@ -84,7 +85,6 @@ export default function MessageComponent(props: {
   const { mutate: createReaction } = useCreateReactionMutation();
   const { mutate: deleteReaction } = useDeleteReactionMutation();
   const { mutate: deleteImage } = useDeleteImageMutation();
-  const queryClient = useQueryClient();
   const ref = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     visible: boolean;
@@ -167,16 +167,6 @@ export default function MessageComponent(props: {
     setEmojiMode(false);
   }
 
-  useEffect(() => {
-    const reactionHandler = (data: { chatId: number }) => {
-      queryClient.invalidateQueries({ queryKey: ["reactions", data.chatId] });
-    };
-    socket.on("reaction", reactionHandler);
-    return () => {
-      socket.off("reaction", reactionHandler);
-    };
-  }, []);
-
   const handleClickOutsideEmojis = (event: MouseEvent) => {
     if (
       emojisRef.current &&
@@ -208,7 +198,10 @@ export default function MessageComponent(props: {
   function renderMessageContent(content: string) {
     if (!participants) return content;
     // Build a regex dynamically from participant names
-    const names = participants.map((p) => p.username).join("|");
+    const names = participants
+      .map((p) => p.username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
+    if (!names) return content;
     const mentionRegex = new RegExp(`@(${names})`, "g");
     const parts = [];
     let lastIndex = 0;
@@ -273,22 +266,19 @@ export default function MessageComponent(props: {
           <div className="text-gray-400 pt-2 pl-10">
             <div className="flex cursor-pointer">
               <img
-                src={
-                  (participantReply && participantReply[0].profilePic) ||
-                  profilePic
-                }
+                src={participantReply?.[0]?.profilePic || profilePic}
                 className="w-[20px] h-[20px] rounded-full mx-2"
                 onClick={() =>
-                  participantReply && clickedFriend(participantReply[0])
+                  participantReply?.[0] && clickedFriend(participantReply[0])
                 }
               />
               <span
                 className="font-bold pr-2 hover:cursor-pointer hover:underline"
                 onClick={() =>
-                  participantReply && clickedFriend(participantReply[0])
+                  participantReply?.[0] && clickedFriend(participantReply[0])
                 }
               >
-                @{participantReply && participantReply[0].username}
+                @{participantReply?.[0]?.username ?? "unknown"}
               </span>{" "}
               {message.replyContent}
             </div>
@@ -311,6 +301,7 @@ export default function MessageComponent(props: {
                 <div></div>
                 <div>
                   <button
+                    type="button"
                     onClick={() => setDeleteMode(false)}
                     className="px-3 py-2 bg-gray-800 mr-2 rounded"
                   >
@@ -355,6 +346,7 @@ export default function MessageComponent(props: {
                   setReplyMode(true);
                   setFriend(user);
                   setReplyContent(message.content.toString());
+                  setReplyMessageId(message.messageId);
                 }}
                 className="cursor-pointer px-2 hidden group-hover:flex opacity-100 transition-opacity"
               >

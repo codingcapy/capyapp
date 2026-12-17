@@ -27,6 +27,14 @@ function scheduleRefresh(refreshSession: () => void) {
   );
 }
 
+let refreshInFlight: Promise<void> | null = null;
+function dedupeRefresh(run: () => Promise<void>) {
+  refreshInFlight ??= run().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
 const useAuthStore = create<{
   user: SafeUser | null;
   authLoading: boolean;
@@ -73,23 +81,24 @@ const useAuthStore = create<{
   },
   // Called on app load and on a timer before expiry to silently exchange the
   // httpOnly refresh-token cookie for a fresh in-memory access token.
-  refreshSession: async () => {
-    try {
-      const res = await axios.post(`${API_BASE}/api/v0/user/refresh`, null, {
-        withCredentials: true,
-      });
-      if (res.data.result?.user && res.data.result?.accessToken) {
-        setAccessToken(res.data.result.accessToken);
-        scheduleRefresh(() => get().refreshSession());
-        set({ user: res.data.result?.user, tokenLoading: false });
-      } else {
-        set({ tokenLoading: false, user: null });
+  refreshSession: () =>
+    dedupeRefresh(async () => {
+      try {
+        const res = await axios.post(`${API_BASE}/api/v0/user/refresh`, null, {
+          withCredentials: true,
+        });
+        if (res.data.result?.user && res.data.result?.accessToken) {
+          setAccessToken(res.data.result.accessToken);
+          scheduleRefresh(() => get().refreshSession());
+          set({ user: res.data.result?.user, tokenLoading: false });
+        } else {
+          set({ tokenLoading: false, user: null });
+        }
+      } catch (err) {
+        console.log(err);
+        get().logoutService();
       }
-    } catch (err) {
-      console.log(err);
-      get().logoutService();
-    }
-  },
+    }),
 }));
 
 export default useAuthStore;

@@ -9,7 +9,11 @@ import { mightFail, mightFailSync } from "might-fail";
 import { db } from "../db";
 import z from "zod";
 import { and, desc, asc, eq, lt, gt, or } from "drizzle-orm";
-import { assertChatMember, notBlockedFor } from "./access";
+import {
+  assertChatMember,
+  notBlockedFor,
+  hideBlockedReplyQuotes,
+} from "./access";
 
 export function assertIsParsableInt(id: string): number {
   const { result: parsedId, error: parseIdError } = mightFailSync(() =>
@@ -205,7 +209,10 @@ async function fetchWindowAroundAnchor(
   const newer = newerResult;
 
   return buildPageResponse({
-    messages: [...older, anchor, ...newer],
+    messages: await hideBlockedReplyQuotes(
+      [...older, anchor, ...newer],
+      viewerId,
+    ),
     prevCursor: cursorOf(older[0]),
     nextCursor: cursorOf(newer[newer.length - 1]),
     hasMoreBefore: olderResult.length === limit,
@@ -236,13 +243,47 @@ export const messagesRouter = new Hono()
         throw new HTTPException(403, { message: "Forbidden" });
       }
       await assertChatMember(decodedUser.id, insertValues.chatId);
-      const { error: messageInsertError, result: messageInsertResult } =
-        await mightFail(
+      // Replies are resolved server-side: the quoted author and text come from
+      // the real message, not from the client. The target must be in this chat
+      // and visible to the sender.
+      let values = insertValues;
+      if (insertValues.replyMessageId != null) {
+        const { result: parentRows, error: parentError } = await mightFail(
           db
-            .insert(messagesTable)
-            .values({ ...insertValues })
-            .returning(),
+            .select({
+              userId: messagesTable.userId,
+              content: messagesTable.content,
+            })
+            .from(messagesTable)
+            .where(
+              and(
+                eq(messagesTable.messageId, insertValues.replyMessageId),
+                eq(messagesTable.chatId, insertValues.chatId),
+                visibleTo(decodedUser.id),
+              ),
+            )
+            .limit(1),
         );
+        if (parentError) {
+          throw new HTTPException(500, {
+            message: "Error while fetching reply target",
+            cause: parentError,
+          });
+        }
+        const parent = parentRows[0];
+        if (!parent) {
+          throw new HTTPException(400, {
+            message: "Reply target not found in this chat.",
+          });
+        }
+        values = {
+          ...insertValues,
+          replyUserId: parent.userId,
+          replyContent: parent.content,
+        };
+      }
+      const { error: messageInsertError, result: messageInsertResult } =
+        await mightFail(db.insert(messagesTable).values(values).returning());
       if (messageInsertError) {
         console.log("Error while creating message:", messageInsertError);
         throw new HTTPException(500, {
@@ -298,7 +339,7 @@ export const messagesRouter = new Hono()
       }
       return c.json(
         buildPageResponse({
-          messages: result,
+          messages: await hideBlockedReplyQuotes(result, decodedUser.id),
           nextCursor: cursorOf(result[result.length - 1]),
           hasMoreAfter: result.length === limit,
         }),
@@ -324,7 +365,7 @@ export const messagesRouter = new Hono()
       const ordered = result.slice().reverse(); // chronological order for the client
       return c.json(
         buildPageResponse({
-          messages: ordered,
+          messages: await hideBlockedReplyQuotes(ordered, decodedUser.id),
           prevCursor: cursorOf(result[result.length - 1]),
           hasMoreBefore: result.length === limit,
         }),
@@ -430,7 +471,7 @@ export const messagesRouter = new Hono()
     const ordered = result.slice().reverse();
     return c.json(
       buildPageResponse({
-        messages: ordered,
+        messages: await hideBlockedReplyQuotes(ordered, decodedUser.id),
         prevCursor: cursorOf(result[result.length - 1]),
         hasMoreBefore: result.length === limit,
       }),

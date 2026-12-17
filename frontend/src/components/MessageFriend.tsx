@@ -6,7 +6,6 @@ import profilePic from "/capypaul01.jpg";
 import { FaReply } from "react-icons/fa";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getUserByUserIdQueryOptions } from "../lib/api/chat";
-import { UserFriend } from "@server/schemas/userfriends";
 import { PiSmiley } from "react-icons/pi";
 import emojis from "../emojis/emojis";
 import {
@@ -25,8 +24,8 @@ export default function MessageFriend(props: {
   replyMode: boolean;
   setReplyMode: (state: boolean) => void;
   setReplyContent: (state: string) => void;
+  setReplyMessageId: (state: number | null) => void;
   participants: Friend[] | undefined;
-  userFriends: UserFriend[] | undefined;
   reactions: Reaction[] | undefined;
   chat: Chat | null;
   clickedFriend: (state: Friend) => void;
@@ -42,8 +41,8 @@ export default function MessageFriend(props: {
     setReplyMode,
     setFriend,
     setReplyContent,
+    setReplyMessageId,
     participants,
-    userFriends,
     reactions,
     chat,
     clickedFriend,
@@ -64,11 +63,6 @@ export default function MessageFriend(props: {
     ...getUserByUserIdQueryOptions(message.userId),
     enabled: isExternal,
   });
-  const userFriend =
-    userFriends &&
-    friend &&
-    userFriends?.find((userFriend) => friend?.email == userFriend?.friendEmail);
-  const isBlocked = userFriend && userFriend.blocked;
   const [emojiMode, setEmojiMode] = useState(false);
   const emojisRef = useRef<HTMLDivElement>(null);
   const { mutate: createReaction } = useCreateReactionMutation();
@@ -130,16 +124,6 @@ export default function MessageFriend(props: {
     };
   }, []);
 
-  useEffect(() => {
-    const reactionHandler = (data: { chatId: number }) => {
-      queryClient.invalidateQueries({ queryKey: ["reactions", data.chatId] });
-    };
-    socket.on("reaction", reactionHandler);
-    return () => {
-      socket.off("reaction", reactionHandler);
-    };
-  }, []);
-
   function renderMessageContent(content: string) {
     if (!participants) return content;
     // Build a regex dynamically from participant names
@@ -182,7 +166,7 @@ export default function MessageFriend(props: {
 
   return (
     <div
-      className={`${isBlocked ? "hidden" : ""} hover:bg-zinc-800 group`}
+      className="hover:bg-zinc-800 group"
       data-testid="message-row"
       data-message-id={message.messageId}
     >
@@ -286,6 +270,7 @@ export default function MessageFriend(props: {
                   setReplyMode(true);
                   setFriend(friend || null);
                   setReplyContent(message.content.toString());
+                  setReplyMessageId(message.messageId);
                 }}
                 className="cursor-pointer px-2 pr-5 hidden group-hover:flex opacity-100 transition-opacity"
               >

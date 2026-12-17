@@ -1,0 +1,2 @@
+ALTER TABLE "messages" ADD COLUMN "reply_message_id" integer;--> statement-breakpoint
+ALTER TABLE "messages" ADD CONSTRAINT "messages_reply_message_id_messages_message_id_fk" FOREIGN KEY ("reply_message_id") REFERENCES "public"."messages"("message_id") ON DELETE set null ON UPDATE no action;

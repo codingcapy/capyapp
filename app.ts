@@ -61,7 +61,7 @@ const io = new SocketServer(server, {
   path: "/ws",
   serveClient: false,
   cors: {
-    origin: "*",
+    origin: ["http://localhost:5173", "https://capyapp.up.railway.app"],
     methods: ["GET", "POST"],
   },
 });

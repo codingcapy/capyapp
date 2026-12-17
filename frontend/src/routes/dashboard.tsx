@@ -32,10 +32,14 @@ import { useCreateMessageMutation } from "../lib/api/messages";
 import Participants from "../components/Participants";
 import { Message } from "@server/schemas/messages";
 import { SERVER_URL } from "../lib/serverUrl";
+import { getAccessToken } from "../services/jwt.service";
 
 export const socket = io(SERVER_URL, {
   path: "/ws",
   transports: ["websocket", "polling"],
+  // Connect only once logged in, and read the token fresh on every attempt
+  autoConnect: false,
+  auth: (cb) => cb({ token: getAccessToken() }),
 });
 
 export const Route = createFileRoute("/dashboard")({
@@ -109,6 +113,36 @@ function RouteComponent() {
   const [editTitleMode, setEditTitleMode] = useState(false);
   const [currentMessage, setCurrentMessage] = useState<Message | null>(null);
   const tanstackQueryClient = useQueryClient();
+
+  useEffect(() => {
+    if (!user?.userId) return;
+    let authRetries = 0;
+
+    function handleConnect() {
+      authRetries = 0;
+    }
+    // Expired token on reconnect: get a fresh one from the refresh cookie,
+    // then connect again. Capped so a persistent rejection can't loop.
+    function handleConnectError(err: Error) {
+      if (err.message !== "Unauthorized" || authRetries >= 2) return;
+      authRetries++;
+      useAuthStore
+        .getState()
+        .refreshSession()
+        .then(() => {
+          if (useAuthStore.getState().user) socket.connect();
+        });
+    }
+
+    socket.on("connect", handleConnect);
+    socket.on("connect_error", handleConnectError);
+    socket.connect();
+    return () => {
+      socket.off("connect", handleConnect);
+      socket.off("connect_error", handleConnectError);
+      socket.disconnect();
+    };
+  }, [user?.userId]);
 
   useEffect(() => {
     if (!user) navigate({ to: "/" });
@@ -212,11 +246,18 @@ function RouteComponent() {
         },
         onSettled: () => {
           // Always leave, even if the notification message failed
-          leaveChat({ userId, chatId });
-          socket.emit("leaveRoom", `chat:${chatId}`);
-          // Let remaining participants refresh their participant list / any
-          // empty-title display that depends on it.
-          socket.emit("chatUpdate", { chatId });
+          leaveChat(
+            { userId, chatId },
+            {
+              onSuccess: () => {
+                // Order matters: the server only relays chatUpdate while this
+                // socket is still in the room. Waiting for the delete means
+                // the others refetch the updated participant list.
+                socket.emit("chatUpdate", { chatId });
+                socket.emit("leaveRoom", `chat:${chatId}`);
+              },
+            },
+          );
           setMobileViewMode("chats");
         },
       },
