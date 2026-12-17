@@ -6,8 +6,9 @@ import { zValidator } from "@hono/zod-validator";
 import { mightFail } from "might-fail";
 import { db } from "../db";
 import { HTTPException } from "hono/http-exception";
-import { and, desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { requireUser } from "./utils";
+import { blockPeriods } from "../schemas/blockperiods";
 
 // Body for every "pair" endpoint: userEmail = the acting user, friendEmail = the other person.
 // `status` is omitted so clients can never set it themselves.
@@ -171,11 +172,9 @@ export const userFriendsRouter = new Hono()
   })
   // Accepted friends only
   .get("/:userEmail", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const userEmailString = c.req.param("userEmail");
-    if (!userEmailString) {
-      return c.json({ error: "userEmail parameter is required." }, 400);
-    }
+    await assertActorOwnsEmail(decodedUser.id, userEmailString);
     const { result: userFriendQueryResult, error: userFriendQueryError } =
       await mightFail(
         db
@@ -196,6 +195,7 @@ export const userFriendsRouter = new Hono()
             and(
               eq(userFriendsTable.userEmail, userEmailString),
               eq(userFriendsTable.status, "accepted"),
+              sql`coalesce(${userFriendsTable.blocked}, false) = false`,
             ),
           ),
       );
@@ -334,29 +334,28 @@ export const userFriendsRouter = new Hono()
     const target = await findUserByEmail(friendEmail);
     if (!target) return c.json({ message: "User does not exist" }, 404);
 
-    // Cancel any pending request they sent me
-    const { error: cancelError } = await mightFail(
-      db
-        .delete(userFriendsTable)
-        .where(
-          and(
-            eq(userFriendsTable.userEmail, friendEmail),
-            eq(userFriendsTable.friendEmail, userEmail),
-            eq(userFriendsTable.status, "pending"),
-          ),
-        ),
-    );
-    if (cancelError) {
-      throw new HTTPException(500, {
-        message: "Error blocking user",
-        cause: cancelError,
-      });
-    }
-
     const { mine } = await findPairRows(userEmail, friendEmail);
-    const { error: queryError, result: newUserResult } = mine
-      ? await mightFail(
-          db
+
+    // One transaction so the block flag and the block window never disagree
+    const { error, result } = await mightFail(
+      db.transaction(async (tx) => {
+        // Cancel any pending request they sent me
+        await tx
+          .delete(userFriendsTable)
+          .where(
+            and(
+              eq(userFriendsTable.userEmail, friendEmail),
+              eq(userFriendsTable.friendEmail, userEmail),
+              eq(userFriendsTable.status, "pending"),
+            ),
+          );
+        // Open the block window (no-op if one is already open)
+        await tx
+          .insert(blockPeriods)
+          .values({ blockerId: decodedUser.id, blockedId: target.userId })
+          .onConflictDoNothing();
+        if (mine) {
+          return await tx
             .update(userFriendsTable)
             .set({
               blocked: true,
@@ -369,21 +368,21 @@ export const userFriendsRouter = new Hono()
                 eq(userFriendsTable.friendEmail, friendEmail),
               ),
             )
-            .returning(),
-        )
-      : await mightFail(
-          db
-            .insert(userFriendsTable)
-            .values({ userEmail, friendEmail, blocked: true, status: "none" })
-            .returning(),
-        );
-    if (queryError) {
+            .returning();
+        }
+        return await tx
+          .insert(userFriendsTable)
+          .values({ userEmail, friendEmail, blocked: true, status: "none" })
+          .returning();
+      }),
+    );
+    if (error) {
       throw new HTTPException(500, {
         message: "Error blocking user",
-        cause: queryError,
+        cause: error,
       });
     }
-    return c.json({ newUser: newUserResult[0] }, 200);
+    return c.json({ newUser: result[0] }, 200);
   })
   .post("/unblock", zValidator("json", pairSchema), async (c) => {
     const decodedUser = requireUser(c);
@@ -394,38 +393,50 @@ export const userFriendsRouter = new Hono()
     if (!mine?.blocked) {
       return c.json({ message: "This user is not blocked" }, 404);
     }
+    const target = await findUserByEmail(friendEmail);
+    if (!target) return c.json({ message: "User does not exist" }, 404);
+
     const rowFilter = and(
       eq(userFriendsTable.userEmail, userEmail),
       eq(userFriendsTable.friendEmail, friendEmail),
     );
-    // A block-only row (they were never a friend) is deleted outright
-    const { error: queryError, result: newUserResult } =
-      mine.status === "none"
-        ? await mightFail(
-            db.delete(userFriendsTable).where(rowFilter).returning(),
-          )
-        : await mightFail(
-            db
-              .update(userFriendsTable)
-              .set({ blocked: false })
-              .where(rowFilter)
-              .returning(),
+    const { error, result } = await mightFail(
+      db.transaction(async (tx) => {
+        // Close the window; rows are kept so history made during it stays hidden
+        await tx
+          .update(blockPeriods)
+          .set({ unblockedAt: sql`now()` })
+          .where(
+            and(
+              eq(blockPeriods.blockerId, decodedUser.id),
+              eq(blockPeriods.blockedId, target.userId),
+              isNull(blockPeriods.unblockedAt),
+            ),
           );
-    if (queryError) {
+        // A block-only row (they were never a friend) is deleted outright
+        if (mine.status === "none") {
+          return await tx.delete(userFriendsTable).where(rowFilter).returning();
+        }
+        return await tx
+          .update(userFriendsTable)
+          .set({ blocked: false })
+          .where(rowFilter)
+          .returning();
+      }),
+    );
+    if (error) {
       throw new HTTPException(500, {
         message: "Error unblocking user",
-        cause: queryError,
+        cause: error,
       });
     }
-    return c.json({ newUser: newUserResult[0] }, 200);
+    return c.json({ newUser: result[0] }, 200);
   })
   // All of my rows (pending / accepted / block-only), used for blocked + pending state
   .get("/userfriends/:userEmail", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const userEmailString = c.req.param("userEmail");
-    if (!userEmailString) {
-      return c.json({ error: "userEmail parameter is required." }, 400);
-    }
+    await assertActorOwnsEmail(decodedUser.id, userEmailString);
     const { result: userFriendQueryResult, error: userFriendQueryError } =
       await mightFail(
         db

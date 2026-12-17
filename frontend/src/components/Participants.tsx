@@ -15,18 +15,8 @@ export default function Participants(props: {
   handleBlock: () => void;
   handleUnblock: () => void;
 }) {
-  const {
-    participants,
-    clickedAddFriend,
-    clickedFriend,
-    friends,
-    userFriends,
-    setFriend,
-    friend,
-    handleCreateChat,
-    handleBlock,
-    handleUnblock,
-  } = props;
+  const { participants, clickedFriend, setFriend, friend, handleCreateChat } =
+    props;
   const [contextMenu, setContextMenu] = useState<{
     visible: boolean;
     x: number;

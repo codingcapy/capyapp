@@ -11,7 +11,7 @@ import { messages as messagesTable } from "../schemas/messages";
 const scryptAsync = promisify(scrypt);
 
 const PASSWORD = "tttttttt";
-const TEST_USER_COUNT = 9; // test1@t.t ... test9@t.t
+const TEST_USER_COUNT = 11; // test1@t.t ... test9@t.t
 
 // Same format as hashPassword() in the users router: "<salt>:<hex scrypt>"
 async function hashPassword(password: string) {
@@ -121,6 +121,7 @@ export default async function globalSetup() {
     // Realistic extras for the pairs that already share a chat
     await ensureFriendship(emailOf(5), emailOf(6));
     await ensureFriendship(emailOf(8), emailOf(9));
+    await ensureFriendship(emailOf(10), emailOf(11));
 
     const [id5, id6, id8, id9] = await Promise.all(
       [5, 6, 8, 9].map((n) => getUserId(emailOf(n))),
@@ -136,6 +137,12 @@ export default async function globalSetup() {
       id8,
       "Seeded message for e2e reaction tests",
     );
+
+    // blockUser: test10 <-> test11 share a chat
+    const [id10, id11] = await Promise.all(
+      [10, 11].map((n) => getUserId(emailOf(n))),
+    );
+    await ensureDirectChat(id10, id11);
   } finally {
     // globalSetup runs in the runner process, so close this pool or it can
     // keep the process alive. Test workers use their own pool.

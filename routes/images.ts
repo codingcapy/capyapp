@@ -12,11 +12,12 @@ import { db } from "../db";
 import { messages as messagesTable } from "../schemas/messages";
 import { images as imagesTable } from "../schemas/images";
 import { mightFail } from "might-fail";
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableColumns, isNotNull, or } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { createInsertSchema } from "drizzle-zod";
 import { requireUser } from "./utils";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { assertChatMember, notBlockedFor } from "./access";
 
 const s3Client = new S3Client({
   region: process.env.AWS_IMAGE_BUCKET_REGION!,
@@ -188,17 +189,38 @@ export const imagesRouter = new Hono()
     },
   )
   .get("/:chatId", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const chatId = c.req.param("chatId");
     if (!chatId || Number.isNaN(Number(chatId))) {
       return c.json({ error: "chatId parameter is required." }, 400);
     }
+    await assertChatMember(decodedUser.id, Number(chatId));
+    // Images have no timestamp of their own, so they follow their message:
+    // hidden if the message is hidden. Unposted drafts are only ever the
+    // uploader's own.
     const { result: imagesQueryResult, error: imagesQueryError } =
       await mightFail(
         db
-          .select()
+          .select(getTableColumns(imagesTable))
           .from(imagesTable)
-          .where(eq(imagesTable.chatId, Number(chatId))),
+          .leftJoin(
+            messagesTable,
+            eq(imagesTable.messageId, messagesTable.messageId),
+          )
+          .where(
+            and(
+              eq(imagesTable.chatId, Number(chatId)),
+              notBlockedFor(
+                decodedUser.id,
+                imagesTable.userId,
+                messagesTable.createdAt,
+              ),
+              or(
+                isNotNull(imagesTable.messageId),
+                eq(imagesTable.userId, decodedUser.id),
+              ),
+            ),
+          ),
       );
     if (imagesQueryError) {
       throw new HTTPException(500, {

@@ -11,6 +11,7 @@ import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { chats as chatsTable } from "../schemas/chats";
 import { z } from "zod";
 import { requireUser } from "./utils";
+import { assertChatMember, hasActiveBlock, notBlockedFor } from "./access";
 
 const createChatSchema = z.object({
   title: z.string(),
@@ -73,7 +74,11 @@ export const userChatsRouter = new Hono()
         return c.json({ user: existingChatResult[0] }, 200);
       }
     }
-
+    // An existing DM is still reachable (the blocked side just stays hidden),
+    // but a block in either direction stops brand-new chats from appearing
+    if (await hasActiveBlock(insertValues.userId, insertValues.friendId)) {
+      return c.json({ message: "Unable to start a chat with this user" }, 403);
+    }
     const { error: chatInsertError, result: chatInsertResult } =
       await mightFail(
         db.insert(chatsTable).values({ title: insertValues.title }).returning(),
@@ -123,10 +128,10 @@ export const userChatsRouter = new Hono()
   })
 
   .get("/:userId", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const userId = c.req.param("userId");
-    if (!userId) {
-      return c.json({ error: "userId parameter is required." }, 400);
+    if (decodedUser.id !== userId) {
+      throw new HTTPException(403, { message: "Forbidden" });
     }
     const { result: chatsQueryResult, error: chatsQueryError } =
       await mightFail(
@@ -149,8 +154,9 @@ export const userChatsRouter = new Hono()
     return c.json({ chats: chatsQueryResult });
   })
   .post("/add", zValidator("json", addFriendSchema), async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const insertValues = c.req.valid("json");
+    await assertChatMember(decodedUser.id, insertValues.chatId);
     const { error: userQueryError, result: userQueryResult } = await mightFail(
       db
         .select()
@@ -166,7 +172,9 @@ export const userChatsRouter = new Hono()
     if (userQueryResult.length < 1)
       return c.json({ message: "Error adding friend" }, 500);
     const invitedUser = userQueryResult[0];
-
+    if (await hasActiveBlock(decodedUser.id, invitedUser.userId)) {
+      return c.json({ message: "Unable to invite this user" }, 403);
+    }
     const { error: existingParticipantsError, result: existingParticipants } =
       await mightFail(
         db
@@ -335,11 +343,12 @@ export const userChatsRouter = new Hono()
     "/update",
     zValidator("json", createInsertSchema(chatsTable)),
     async (c) => {
-      requireUser(c);
+      const decodedUser = requireUser(c);
       const insertValues = c.req.valid("json");
       if (insertValues.chatId === undefined) {
         throw new HTTPException(400, { message: "chatId is required" });
       }
+      await assertChatMember(decodedUser.id, insertValues.chatId);
       const { error: updateChatError, result: updateChatResult } =
         await mightFail(
           db
@@ -358,11 +367,12 @@ export const userChatsRouter = new Hono()
     },
   )
   .get("/participants/:chatId", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const chatId = c.req.param("chatId");
-    if (!chatId) {
+    if (!chatId || Number.isNaN(Number(chatId))) {
       return c.json({ error: "chatId parameter is required." }, 400);
     }
+    await assertChatMember(decodedUser.id, Number(chatId));
     const { result: participantsQueryResult, error: participantsQueryError } =
       await mightFail(
         db
@@ -423,16 +433,16 @@ export const userChatsRouter = new Hono()
     },
   )
   .get("/unreads/:userId", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const userId = c.req.param("userId");
-    if (!userId) {
-      return c.json({ error: "userId parameter is required." }, 400);
+    if (decodedUser.id !== userId) {
+      throw new HTTPException(403, { message: "Forbidden" });
     }
     const { result: unreadsResult, error: unreadsError } = await mightFail(
       db
         .select({
           chatId: userChatsTable.chatId,
-          unreadCount: sql<number>`COUNT(CASE WHEN ${messagesTable.messageId} > COALESCE(${userChatsTable.lastReadMessageId}, 0) AND ${messagesTable.userId} != ${userId} THEN 1 END)`,
+          unreadCount: sql<number>`COUNT(CASE WHEN ${messagesTable.messageId} > COALESCE(${userChatsTable.lastReadMessageId}, 0) AND ${messagesTable.userId} != ${userId} AND ${notBlockedFor(userId, messagesTable.userId, messagesTable.createdAt)} THEN 1 END)`,
         })
         .from(userChatsTable)
         .leftJoin(

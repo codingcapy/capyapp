@@ -10,6 +10,7 @@ import Messages from "../components/Messages";
 import Profile from "../components/Profile";
 import AddFriend from "../components/AddFriend";
 import {
+  getBlockedByEmailQueryOptions,
   getFriendsByEmailQueryOptions,
   getUserFriendsByEmailQueryOptions,
   useBlockUserMutation,
@@ -30,7 +31,6 @@ import useParticipantStore from "../store/ParticipantStore";
 import { useCreateMessageMutation } from "../lib/api/messages";
 import Participants from "../components/Participants";
 import { Message } from "@server/schemas/messages";
-import { match } from "ts-pattern";
 import { SERVER_URL } from "../lib/serverUrl";
 
 export const socket = io(SERVER_URL, {
@@ -83,7 +83,15 @@ function RouteComponent() {
   const { data: unreadStatus } = useQuery(
     getUnreadsByUserIdQueryOptions(user?.userId || ""),
   );
-  //console.log("UNREAD STATUS:", unreadStatus);
+  // Live socket events from currently-blocked users are dropped. The server
+  // applies the same rule (plus the time window) on every refetch.
+  const { data: blockedUsers } = useQuery(
+    getBlockedByEmailQueryOptions(user?.email || ""),
+  );
+  const blockedIdsRef = useRef(new Set<string>());
+  useEffect(() => {
+    blockedIdsRef.current = new Set((blockedUsers ?? []).map((b) => b.userId));
+  }, [blockedUsers]);
   const { participants } = useParticipantStore();
   const { mutate: createChat, isPending: createChatPending } =
     useCreateChatMutation();
@@ -257,7 +265,10 @@ function RouteComponent() {
   useEffect(() => {
     const messageHandler = (data: { userId: string; chatId: number }) => {
       // Only refetch if message is from another user
-      if (data.userId !== user?.userId) {
+      if (
+        data.userId !== user?.userId &&
+        !blockedIdsRef.current.has(data.userId)
+      ) {
         tanstackQueryClient.invalidateQueries({
           queryKey: ["unreadstatus", user?.userId || ""],
         });
@@ -269,115 +280,6 @@ function RouteComponent() {
       socket.off("message", messageHandler);
     };
   }, [user?.userId, tanstackQueryClient]);
-
-  function displayView(viewMode: MobileViewMode) {
-    match(viewMode)
-      .with("default", () => {
-        return (
-          <Messages
-            chat={chat}
-            setChat={setChat}
-            user={user}
-            friends={friends}
-            friend={friend}
-            setFriend={setFriend}
-            clickedFriend={clickedFriend}
-            userFriends={userFriends}
-            setLeaveMode={setLeaveMode}
-            menuMode={menuMode}
-            setMenuMode={setMenuMode}
-            editTitleMode={editTitleMode}
-            setEditTitleMode={setEditTitleMode}
-            currentMessage={currentMessage}
-            setCurrentMessage={setCurrentMessage}
-            mobileViewMode={mobileViewMode}
-            friendsLoading={friendsLoading}
-            friendsError={friendsError}
-          />
-        );
-      })
-      .with("friends", () => {
-        return (
-          <Friends
-            clickedAddFriend={clickedAddFriend}
-            clickedFriend={clickedFriend}
-            friends={friends}
-            userFriends={userFriends}
-            setFriend={setFriend}
-            friend={friend}
-            handleCreateChat={handleCreateChat}
-            handleBlock={handleBlock}
-            handleUnblock={handleUnblock}
-            createChatPending={createChatPending}
-            friendsLoading={friendsLoading}
-            friendsError={friendsError}
-          />
-        );
-      })
-      .with("chats", () => {
-        return (
-          <Chats
-            chat={chat}
-            chats={chats}
-            clickedChat={clickedChat}
-            unreadStatus={unreadStatus}
-            setLeaveMode={setLeaveMode}
-            contextMenu={contextMenu}
-            setContextMenu={setContextMenu}
-            editTitleMode={editTitleMode}
-            setEditTitleMode={setEditTitleMode}
-            chatsLoading={chatsLoading}
-            chatsError={chatsError}
-          />
-        );
-      })
-      .with("profile", () => {
-        return <Profile />;
-      })
-      .with("messages", () => {
-        return (
-          <Messages
-            chat={chat}
-            setChat={setChat}
-            user={user}
-            friends={friends}
-            friend={friend}
-            setFriend={setFriend}
-            clickedFriend={clickedFriend}
-            userFriends={userFriends}
-            setLeaveMode={setLeaveMode}
-            menuMode={menuMode}
-            setMenuMode={setMenuMode}
-            editTitleMode={editTitleMode}
-            setEditTitleMode={setEditTitleMode}
-            currentMessage={currentMessage}
-            setCurrentMessage={setCurrentMessage}
-            mobileViewMode={mobileViewMode}
-            friendsLoading={friendsLoading}
-            friendsError={friendsError}
-          />
-        );
-      })
-      .with("friend", () => {
-        return (
-          <FriendProfile
-            friend={friend}
-            friends={friends}
-            chats={chats}
-            clickedChat={clickedChat}
-            userFriends={userFriends}
-            handleCreateChat={handleCreateChat}
-            handleBlock={handleBlock}
-            handleUnblock={handleUnblock}
-            createChatPending={createChatPending}
-          />
-        );
-      })
-      .with("add-friend", () => {
-        return <AddFriend friends={friends} />;
-      })
-      .exhaustive();
-  }
 
   return (
     <div className="flex flex-col bg-[#15151a] text-white min-h-dvh">
@@ -395,6 +297,7 @@ function RouteComponent() {
               <div></div>
               <div>
                 <button
+                  type="button"
                   onClick={() => setLeaveMode(false)}
                   className="px-3 py-2 bg-gray-800 mr-2 rounded"
                 >

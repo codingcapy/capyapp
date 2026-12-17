@@ -86,6 +86,7 @@ export default function Friends(props: {
       queryClient.invalidateQueries({ queryKey: ["friends"] });
       queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
       queryClient.invalidateQueries({ queryKey: ["userfriends"] });
+      queryClient.invalidateQueries({ queryKey: ["blocked"] });
     };
     socket.on("friend", friendHandler);
     return () => {

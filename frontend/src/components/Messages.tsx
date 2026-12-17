@@ -13,7 +13,7 @@ import {
   type SerializedMessage,
 } from "../lib/api/messages";
 import { SafeUser } from "../store/AuthStore";
-import { Friend } from "../lib/api/friend";
+import { Friend, getBlockedByEmailQueryOptions } from "../lib/api/friend";
 import {
   Dispatch,
   SetStateAction,
@@ -56,28 +56,6 @@ import { FaTrashCan } from "react-icons/fa6";
 import { getChatDisplayTitle } from "../lib/utils";
 
 export type ContextMode = "user" | "friend";
-
-// export function useOnScreen(
-//   ref: React.RefObject<HTMLElement | null>,
-//   onVisible: () => void,
-//   options?: IntersectionObserverInit
-// ) {
-//   useEffect(() => {
-//     const observer = new IntersectionObserver(([entry]) => {
-//       if (entry.isIntersecting) {
-//         onVisible();
-//         observer.disconnect(); // Only observe once
-//       }
-//     }, options);
-
-//     const el = ref.current;
-//     if (el) observer.observe(el);
-
-//     return () => {
-//       if (el) observer.unobserve(el);
-//     };
-//   }, [ref]);
-// }
 
 export default function Messages(props: {
   chat: Chat | null;
@@ -141,6 +119,13 @@ export default function Messages(props: {
   const { data: images } = useQuery(
     getImagesByChatIdQueryOptions(chat?.chatId.toString() || ""),
   );
+  const { data: blockedUsers } = useQuery(
+    getBlockedByEmailQueryOptions(user?.email || ""),
+  );
+  const blockedIdsRef = useRef(new Set<string>());
+  useEffect(() => {
+    blockedIdsRef.current = new Set((blockedUsers ?? []).map((b) => b.userId));
+  }, [blockedUsers]);
   const { mutate: createMessage } = useCreateMessageMutation();
   const { mutate: inviteFriend } = useInviteFriendMutation();
   const { mutate: updateTitle } = useUpdateTitleMutation();
@@ -182,7 +167,6 @@ export default function Messages(props: {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [cursorPosition, setCursorPosition] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [messageHtml, setMessageHtml] = useState("");
 
   const messages = useMemo(() => {
     const flat = data?.pages.flatMap((page) => page.messages) ?? [];
@@ -441,7 +425,7 @@ export default function Messages(props: {
     const chatId = chat.chatId;
 
     function handleIncomingMessage(raw: SerializedMessage) {
-      if (raw.chatId !== chatId) return;
+      if (blockedIdsRef.current.has(raw.userId)) return;
       // Some socket "message" events only carry { chatId, userId } as a
       // "something changed, go refetch" ping (e.g. image deletions) —
       // they aren't a real message row, so don't cache/render them.
@@ -773,20 +757,6 @@ export default function Messages(props: {
     setCursorPosition(e.target.selectionStart || 0);
   }
 
-  const handleInput = () => {
-    const div = inputRef.current;
-    if (!div) return;
-    const raw = div.innerHTML;
-    const parsed = raw.replace(/@(\w+)/g, (match, p1) => {
-      const exists =
-        participants && participants.find((p) => p.username === p1);
-      return exists
-        ? `<span class="text-blue-500 underline cursor-pointer" data-mention="${p1}">@${p1}</span>`
-        : match;
-    });
-    setMessageHtml(parsed);
-  };
-
   return (
     <div
       className="w-full h-dvh md:w-[55%] flex flex-col relative bg-[#15151a] md:bg-[#202020]"
@@ -806,6 +776,7 @@ export default function Messages(props: {
               <div></div>
               <div>
                 <button
+                  type="button"
                   onClick={() => setDeleteMode(false)}
                   className="px-3 py-2 bg-gray-800 mr-2 rounded"
                 >
@@ -929,6 +900,7 @@ export default function Messages(props: {
                 Add friend
               </button>
               <button
+                type="button"
                 onClick={() => setAddFriendMode(false)}
                 className="ml-4 cursor-pointer"
               >
@@ -1102,6 +1074,7 @@ export default function Messages(props: {
               {emojis.map((emoji) => (
                 <div
                   className="cursor-pointer hover:bg-zinc-700"
+                  key={emoji}
                   onClick={() =>
                     setMessageContent(messageContent.toString() + emoji)
                   }

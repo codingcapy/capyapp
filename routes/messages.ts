@@ -9,6 +9,7 @@ import { mightFail, mightFailSync } from "might-fail";
 import { db } from "../db";
 import z from "zod";
 import { and, desc, asc, eq, lt, gt, or } from "drizzle-orm";
+import { assertChatMember, notBlockedFor } from "./access";
 
 export function assertIsParsableInt(id: string): number {
   const { result: parsedId, error: parseIdError } = mightFailSync(() =>
@@ -100,10 +101,15 @@ function cursorOf(
   return row ? encodeCursor(row) : null;
 }
 
+// Hides messages the viewer blocked the author for, as of when they were sent
+const visibleTo = (viewerId: string) =>
+  notBlockedFor(viewerId, messagesTable.userId, messagesTable.createdAt);
+
 // Strictly-older-than cursor (row.createdAt, row.messageId) < (cursor.createdAt, cursor.messageId)
-function beforeCursor(chatId: number, cursor: Cursor) {
+function beforeCursor(chatId: number, viewerId: string, cursor: Cursor) {
   return and(
     eq(messagesTable.chatId, chatId),
+    visibleTo(viewerId),
     or(
       lt(messagesTable.createdAt, cursor.createdAt),
       and(
@@ -115,9 +121,10 @@ function beforeCursor(chatId: number, cursor: Cursor) {
 }
 
 // Strictly-newer-than cursor
-function afterCursor(chatId: number, cursor: Cursor) {
+function afterCursor(chatId: number, viewerId: string, cursor: Cursor) {
   return and(
     eq(messagesTable.chatId, chatId),
+    visibleTo(viewerId),
     or(
       gt(messagesTable.createdAt, cursor.createdAt),
       and(
@@ -162,6 +169,7 @@ function buildPageResponse(
 // and the lastReadMessageId-driven default.
 async function fetchWindowAroundAnchor(
   chatId: number,
+  viewerId: string,
   anchor: MessageRow,
   limit: number,
 ): Promise<MessagesPageResponse> {
@@ -174,7 +182,7 @@ async function fetchWindowAroundAnchor(
     db
       .select()
       .from(messagesTable)
-      .where(beforeCursor(chatId, anchorCursor))
+      .where(beforeCursor(chatId, viewerId, anchorCursor))
       .orderBy(desc(messagesTable.createdAt), desc(messagesTable.messageId))
       .limit(limit),
   );
@@ -182,7 +190,7 @@ async function fetchWindowAroundAnchor(
     db
       .select()
       .from(messagesTable)
-      .where(afterCursor(chatId, anchorCursor))
+      .where(afterCursor(chatId, viewerId, anchorCursor))
       .orderBy(asc(messagesTable.createdAt), asc(messagesTable.messageId))
       .limit(limit),
   );
@@ -227,6 +235,7 @@ export const messagesRouter = new Hono()
       ) {
         throw new HTTPException(403, { message: "Forbidden" });
       }
+      await assertChatMember(decodedUser.id, insertValues.chatId);
       const { error: messageInsertError, result: messageInsertResult } =
         await mightFail(
           db
@@ -257,6 +266,7 @@ export const messagesRouter = new Hono()
     const decodedUser = requireUser(c);
     const { chatId: chatIdString } = c.req.param();
     const chatId = assertIsParsableInt(chatIdString);
+    await assertChatMember(decodedUser.id, chatId);
     const query = c.req.valid("query");
     const limit = clampLimit(query.limit);
 
@@ -276,7 +286,7 @@ export const messagesRouter = new Hono()
         db
           .select()
           .from(messagesTable)
-          .where(afterCursor(chatId, afterParam))
+          .where(afterCursor(chatId, decodedUser.id, afterParam))
           .orderBy(asc(messagesTable.createdAt), asc(messagesTable.messageId))
           .limit(limit),
       );
@@ -301,7 +311,7 @@ export const messagesRouter = new Hono()
         db
           .select()
           .from(messagesTable)
-          .where(beforeCursor(chatId, beforeParam))
+          .where(beforeCursor(chatId, decodedUser.id, beforeParam))
           .orderBy(desc(messagesTable.createdAt), desc(messagesTable.messageId))
           .limit(limit),
       );
@@ -328,13 +338,26 @@ export const messagesRouter = new Hono()
         db
           .select()
           .from(messagesTable)
-          .where(eq(messagesTable.messageId, anchorId))
+          .where(
+            and(
+              eq(messagesTable.messageId, anchorId),
+              eq(messagesTable.chatId, chatId),
+              visibleTo(decodedUser.id),
+            ),
+          )
           .limit(1),
       );
       if (anchorError || !anchorRow[0]) {
         throw new HTTPException(404, { message: "Anchor message not found." });
       }
-      return c.json(await fetchWindowAroundAnchor(chatId, anchorRow[0], limit));
+      return c.json(
+        await fetchWindowAroundAnchor(
+          chatId,
+          decodedUser.id,
+          anchorRow[0],
+          limit,
+        ),
+      );
     }
 
     // --- Mode 1: no explicit anchor ---
@@ -365,7 +388,13 @@ export const messagesRouter = new Hono()
         db
           .select()
           .from(messagesTable)
-          .where(eq(messagesTable.messageId, lastReadMessageId))
+          .where(
+            and(
+              eq(messagesTable.messageId, lastReadMessageId),
+              eq(messagesTable.chatId, chatId),
+              visibleTo(decodedUser.id),
+            ),
+          )
           .limit(1),
       );
       // The stored read position can point at a message that was since
@@ -373,7 +402,12 @@ export const messagesRouter = new Hono()
       // or a race) — fall through to newest-window instead of erroring.
       if (!anchorError && anchorRow[0]) {
         return c.json(
-          await fetchWindowAroundAnchor(chatId, anchorRow[0], limit),
+          await fetchWindowAroundAnchor(
+            chatId,
+            decodedUser.id,
+            anchorRow[0],
+            limit,
+          ),
         );
       }
     }
@@ -383,7 +417,7 @@ export const messagesRouter = new Hono()
       db
         .select()
         .from(messagesTable)
-        .where(eq(messagesTable.chatId, chatId))
+        .where(and(eq(messagesTable.chatId, chatId), visibleTo(decodedUser.id)))
         .orderBy(desc(messagesTable.createdAt), desc(messagesTable.messageId))
         .limit(limit),
     );
@@ -415,7 +449,7 @@ export const messagesRouter = new Hono()
       const { chatId: chatIdString } = c.req.param();
       const chatId = assertIsParsableInt(chatIdString);
       const { messageId } = c.req.valid("json");
-
+      await assertChatMember(decodedUser.id, chatId);
       // Confirm the message actually belongs to this chat before recording
       // it as the read position, so a caller can't point it at another chat.
       const { result: messageRow, error: messageError } = await mightFail(
@@ -548,55 +582,4 @@ export const messagesRouter = new Hono()
       });
     }
     return c.json({ newMessage: updateResult[0] }, 200);
-  })
-  .post(
-    "/update",
-    zValidator(
-      "json",
-      createInsertSchema(messagesTable).omit({
-        chatId: true,
-        userId: true,
-        createdAt: true,
-      }),
-    ),
-    async (c) => {
-      const decodedUser = requireUser(c);
-      const updateValues = c.req.valid("json");
-      const { result: msgOwner, error: msgOwnerError } = await mightFail(
-        db
-          .select({
-            userId: messagesTable.userId,
-            status: messagesTable.status,
-          })
-          .from(messagesTable)
-          .where(eq(messagesTable.messageId, Number(updateValues.messageId))),
-      );
-      if (msgOwnerError || !msgOwner.length) {
-        throw new HTTPException(404, { message: "Message not found" });
-      }
-      if (msgOwner[0].userId !== decodedUser.id) {
-        throw new HTTPException(403, { message: "Forbidden" });
-      }
-      if (msgOwner[0].status === "deleted") {
-        throw new HTTPException(403, {
-          message: "Cannot edit a deleted message",
-        });
-      }
-      const { error: messageUpdateError, result: messageUpdateResult } =
-        await mightFail(
-          db
-            .update(messagesTable)
-            .set({ content: updateValues.content })
-            .where(eq(messagesTable.messageId, Number(updateValues.messageId)))
-            .returning(),
-        );
-      if (messageUpdateError) {
-        console.log("Error while creating chat");
-        throw new HTTPException(500, {
-          message: "Error while creating chat",
-          cause: messageUpdateResult,
-        });
-      }
-      return c.json({ newMessage: messageUpdateResult[0] }, 200);
-    },
-  );
+  });

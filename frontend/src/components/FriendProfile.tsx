@@ -112,12 +112,12 @@ export default function FriendProfile(props: {
             Block
           </button>
         )}
-        {!isUser && !isBlocked && (
+        {!isUser && isBlocked && (
           <button
             onClick={handleUnblock}
             className="text-red-400 p-3 mt-5 hover:bg-[#2e2e2e] ease-in-out duration-300 rounded"
           >
-            Blocked
+            Unblock
           </button>
         )}
       </div>

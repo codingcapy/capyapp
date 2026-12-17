@@ -7,6 +7,7 @@ import { db } from "../db";
 import { HTTPException } from "hono/http-exception";
 import { and, eq } from "drizzle-orm";
 import { requireUser } from "./utils";
+import { assertChatMember, notBlockedFor } from "./access";
 
 export const reactionsRouter = new Hono()
   .post(
@@ -23,6 +24,7 @@ export const reactionsRouter = new Hono()
       if (decodedUser.id !== insertValues.userId) {
         throw new HTTPException(403, { message: "Forbidden" });
       }
+      await assertChatMember(decodedUser.id, insertValues.chatId);
       const { error: reactionQueryError, result: reactionQueryResult } =
         await mightFail(
           db
@@ -107,17 +109,27 @@ export const reactionsRouter = new Hono()
     },
   )
   .get("/:chatId", async (c) => {
-    requireUser(c);
+    const decodedUser = requireUser(c);
     const chatId = c.req.param("chatId");
-    if (!chatId) {
+    if (!chatId || Number.isNaN(Number(chatId))) {
       return c.json({ error: "chatId parameter is required." }, 400);
     }
+    await assertChatMember(decodedUser.id, Number(chatId));
     const { result: reactionsQueryResult, error: reactionsQueryError } =
       await mightFail(
         db
           .select()
           .from(reactionsTable)
-          .where(eq(reactionsTable.chatId, Number(chatId))),
+          .where(
+            and(
+              eq(reactionsTable.chatId, Number(chatId)),
+              notBlockedFor(
+                decodedUser.id,
+                reactionsTable.userId,
+                reactionsTable.createdAt,
+              ),
+            ),
+          ),
       );
     if (reactionsQueryError) {
       throw new HTTPException(500, {

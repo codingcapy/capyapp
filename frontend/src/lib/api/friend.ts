@@ -83,7 +83,6 @@ async function createFriend(args: CreateFriendArgs) {
     throw new Error(errorMessage);
   }
   const result = await res.json();
-  console.log("Parsed API Response:", result);
   return {
     userEmail: result.user.userEmail,
     friendId: result.friendId as string,
@@ -98,7 +97,7 @@ export const useCreateFriendMutation = (
   return useMutation({
     mutationFn: createFriend,
     onSettled: (args) => {
-      if (!args) return console.log(args, "create args, returning");
+      if (!args) return;
       queryClient.invalidateQueries({ queryKey: ["friends"] });
       queryClient.invalidateQueries({ queryKey: ["userfriends"] });
       queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
@@ -152,13 +151,14 @@ export const useBlockUserMutation = () => {
       queryClient.invalidateQueries({
         queryKey: ["userfriends", newUserFriend.userEmail],
       });
+      queryClient.invalidateQueries({ queryKey: ["friends"] });
       queryClient.invalidateQueries({ queryKey: ["blocked"] });
       queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
     },
   });
 };
 
-async function unblockUser(args: BlockUserArgs) {
+async function unblockUser(args: UnblockUserArgs) {
   const res = await client.api.v0.friends.unblock.$post(
     { json: args },
     authHeaders(),
@@ -180,6 +180,7 @@ export const useUnblockUserMutation = () => {
       queryClient.invalidateQueries({
         queryKey: ["userfriends", newUserFriend.userEmail],
       });
+      queryClient.invalidateQueries({ queryKey: ["friends"] });
       queryClient.invalidateQueries({ queryKey: ["blocked"] });
       queryClient.invalidateQueries({ queryKey: ["friendrequests"] });
     },
